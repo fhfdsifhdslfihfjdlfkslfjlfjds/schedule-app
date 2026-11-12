@@ -326,6 +326,11 @@ const CLOSING_REQUIRED = 2; // 残るべき最低人数
 const CLOSING_EXCLUDED_NAMES = ["石川"]; // 常時除外（締め担当外）
 const EARLY_LEAVE_CAT = "hayaagari";
 const EARLY_LEAVE_TIME = "16:15"; // 定時上がりの退社時刻（固定）。時間軸ではこの位置にマーカー表示
+// 社内行事の「勉強会」。定時上がりを入れようとしたときの確認に使う
+const STUDY_EVENT_RE = /勉強会/;
+function studyEventsOn(getOfficeEvents, dateStr) {
+  return (getOfficeEvents ? getOfficeEvents(dateStr) : []).filter(e => STUDY_EVENT_RE.test(e && e.text || ""));
+}
 // 予定リストに定時上がりが含まれるか
 function hasEarlyLeave(list) {
   return (list || []).some(e => e && e.cat === EARLY_LEAVE_CAT);
@@ -3096,7 +3101,8 @@ function ScheduleApp() {
     updateCellEntry: updateCellEntry,
     upsertTimed: upsertTimed,
     deleteTimed: deleteTimed,
-    onCopyDay: copyDay
+    onCopyDay: copyDay,
+    getOfficeEvents: getOfficeEvents
   }), showShiftImport && /*#__PURE__*/React.createElement(ShiftImportModal, {
     onClose: () => setShowShiftImport(false),
     onApply: applyShiftImport,
@@ -3785,6 +3791,27 @@ function TodoBadge({
 // 未完了TODOの件数（表示用の共通ヘルパー）
 function remainingTodoCount(getTodos, ds) {
   return (getTodos ? getTodos(ds) : []).filter(t => !t.done).length;
+}
+
+/* 社内行事のバッジ（日付ヘッダーに埋め込み）
+   - 0件なら何も出さない。複数ある日は「勉強会 他1」とし、title に全部出す。
+*/
+function EventBadge({
+  items,
+  isToday
+}) {
+  const list = (items || []).filter(e => e && String(e.text || "").trim());
+  if (!list.length) return null;
+  const first = String(list[0].text).split(/\r?\n/)[0];
+  const label = list.length > 1 ? `${first} 他${list.length - 1}` : first;
+  return /*#__PURE__*/React.createElement("div", {
+    className: `dh-event ${isToday ? "dh-event-today" : ""}`,
+    title: list.map(e => e.text).join("\n")
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "dh-event-icon"
+  }, "🏢"), /*#__PURE__*/React.createElement("span", {
+    className: "dh-event-text"
+  }, label));
 }
 
 /* SheetJS(XLSX) の遅延読み込み。約0.9MBあるので、シフト取込を実際に使うときだけ取得する。 */
@@ -4548,6 +4575,9 @@ function WeekTimeCal({
     }), /*#__PURE__*/React.createElement(TodoBadge, {
       count: remainingTodoCount(getTodos, ds),
       isToday: isToday
+    }), /*#__PURE__*/React.createElement(EventBadge, {
+      items: getOfficeEvents ? getOfficeEvents(ds) : [],
+      isToday: isToday
     }));
   }), /*#__PURE__*/React.createElement("div", {
     className: "wcal-time-col"
@@ -5022,6 +5052,9 @@ function WeekView({
       onDismiss: () => onDismissAlert(ds)
     }), /*#__PURE__*/React.createElement(TodoBadge, {
       count: remainingTodoCount(getTodos, ds),
+      isToday: isToday
+    }), /*#__PURE__*/React.createElement(EventBadge, {
+      items: getOfficeEvents ? getOfficeEvents(ds) : [],
       isToday: isToday
     }));
   }))), /*#__PURE__*/React.createElement("tbody", null, members.map((m, i) => {
@@ -5573,7 +5606,8 @@ function Editor({
   updateCellEntry,
   upsertTimed,
   deleteTimed,
-  onCopyDay
+  onCopyDay,
+  getOfficeEvents
 }) {
   const {
     mode,
@@ -5581,6 +5615,13 @@ function Editor({
     dateStr,
     slot
   } = payload;
+  // 勉強会の日に定時上がりを入れようとしたら確認する（例外もあるので禁止はしない）
+  const okEarlyLeave = c => {
+    if (c !== EARLY_LEAVE_CAT) return true;
+    const ev = studyEventsOn(getOfficeEvents, dateStr);
+    if (!ev.length) return true;
+    return confirm(`この日は「${ev.map(e => e.text).join("、")}」があります。\n` + `定時上がりで登録してよろしいですか？`);
+  };
   const d = parseYmd(dateStr);
   const dateLabel = `${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS_JP[d.getDay()]}）`;
   if (mode === "ampm") {
@@ -5656,6 +5697,7 @@ function Editor({
       })
     });
     const submitWith = c => {
+      if (!okEarlyLeave(c)) return;
       const t = text.trim();
       // 全日（有給/公休 or 全日チェックON）は時間指定を無視し AM/PM 合体エントリにする
       const wantFull = isFullDayCat(c) || allDay;
@@ -5955,6 +5997,7 @@ function Editor({
         alert("終了時刻は開始時刻より後にしてください");
         return;
       }
+      if (!okEarlyLeave(cat)) return;
       upsertTimed(member, dateStr, {
         id: editing?.id || `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         start,
@@ -9019,6 +9062,21 @@ const CSS = `
   background: #d97706; color: #fff; border-color: #b45309;
   box-shadow: 0 1px 3px rgba(180,83,9,.4);
 }
+
+/* 社内行事のバッジ（日付ヘッダー）。長い行事名で列幅が崩れないよう省略する */
+.dh-event {
+  display: inline-flex; align-items: center; gap: 3px; margin-top: 4px;
+  max-width: 100%; background: #fff; color: #7c4a17; border: 1px solid #c8862a;
+  padding: 2px 6px; border-radius: 4px;
+  font-size: 10px; font-weight: 700; cursor: help;
+}
+.dh-event-icon { font-size: 10px; flex-shrink: 0; }
+.dh-event-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dh-event-today {
+  background: #7c4a17; color: #fff; border-color: #5e3711;
+  box-shadow: 0 1px 3px rgba(124,74,23,.4);
+}
+.wcal-head .dh-event { background: #fff; color: #7c4a17; border-color: #c8862a; }
 
 /* wcal-head 内のバッジは白系で */
 .wcal-head .dh-alert {

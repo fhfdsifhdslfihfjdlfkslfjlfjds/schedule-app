@@ -1399,15 +1399,27 @@ function mergeByIdList(base, mine, theirs) {
   }
   return res;
 }
-// { 日付: {...} } を日付単位でマージ（その日を変えた側を採用。両方変えていれば自分優先）
-function mergeDayObj(base, mine, theirs) {
+/* { 日付: { 項目id: true } } を「項目id単位」で3-wayマージする。
+   日付の塊ごと採用すると、2人が同じ日の別項目をチェックしたときに片方の
+   チェックが消える（＝チェックしたのに外れている）ため、項目を1つずつ見る。
+   自分が変えた項目は自分、触っていない項目は相手を採用（チェックを外した操作も伝わる）。 */
+function mergeDoneMap(base, mine, theirs) {
   const B = base || {},
     M = mine || {},
     T = theirs || {};
   const out = {};
-  for (const k of new Set([...Object.keys(M), ...Object.keys(T)])) {
-    const v = !jsonEq(M[k], B[k]) ? M[k] : T[k];
-    if (v && Object.keys(v).length) out[k] = v;
+  for (const d of new Set([...Object.keys(M), ...Object.keys(T)])) {
+    const bd = B[d] || {},
+      md = M[d] || {},
+      td = T[d] || {};
+    const day = {};
+    for (const id of new Set([...Object.keys(md), ...Object.keys(td)])) {
+      const mineOn = !!md[id],
+        baseOn = !!bd[id];
+      const on = mineOn !== baseOn ? mineOn : !!td[id];
+      if (on) day[id] = true;
+    }
+    if (Object.keys(day).length) out[d] = day;
   }
   return out;
 }
@@ -1480,7 +1492,7 @@ function mergeState(base, mine, theirs) {
   out.stock = mergeKnown(b.stock, m.stock, t.stock, mergeByIdList);
   out.freeRequests = mergeKnown(b.freeRequests, m.freeRequests, t.freeRequests, mergeByIdMap);
   out.checklist = mergeKnown(b.checklist, m.checklist, t.checklist, mergeByIdList);
-  out.checklistDone = mergeKnown(b.checklistDone, m.checklistDone, t.checklistDone, mergeDayObj);
+  out.checklistDone = mergeKnown(b.checklistDone, m.checklistDone, t.checklistDone, mergeDoneMap);
   // 相手に無いキーは「相手が知らないだけ」なので自分の値を残す（設定系の取りこぼしも救う）
   for (const k of Object.keys(m)) {
     if (out[k] === undefined && m[k] !== undefined) out[k] = m[k];
@@ -1795,7 +1807,12 @@ function ScheduleApp() {
         const res = await apiGet();
         setSyncStatus("synced");
         setSyncAt(res.updatedAt || "");
-        if ((res.version || 0) !== sync.version && res.data) {
+        // 問い合わせ中に手元で操作していたら、この応答はもう古い。取り込みは次回に回す。
+        // （ここで上書きすると、保存される前のチェックが消えてしまう）
+        if (dirtyRef.current) return;
+        // 自分が知っているより新しいときだけ取り込む。GAS は保存ごとに version を +1 するので、
+        // 自分の保存より古い応答が遅れて届いても、これで巻き戻らない。
+        if ((res.version || 0) > sync.version && res.data) {
           sync.version = res.version || 0;
           sync.lastAt = res.updatedAt || "";
           sync.base = structuredClone(res.data);

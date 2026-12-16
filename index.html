@@ -6034,7 +6034,9 @@ function Editor({
       className: "ev-fd-badge"
     }, "全日"), /*#__PURE__*/React.createElement("span", {
       className: "ev-txt"
-    }, e.text), copyBtn({
+    }, e.text), /*#__PURE__*/React.createElement("span", {
+      className: "ev-acts"
+    }, copyBtn({
       slot,
       entry: e
     }), /*#__PURE__*/React.createElement("button", {
@@ -6043,7 +6045,7 @@ function Editor({
     }, "編集"), /*#__PURE__*/React.createElement("button", {
       className: "mini",
       onClick: () => removeCellEntry(member, dateStr, slot, idx)
-    }, "削除"));
+    }, "削除")));
     return /*#__PURE__*/React.createElement(Modal, {
       onClose: onClose
     }, /*#__PURE__*/React.createElement("button", {
@@ -6076,7 +6078,9 @@ function Editor({
       }
     }, CATEGORIES[it.cat]?.label), /*#__PURE__*/React.createElement("span", {
       className: "ev-txt"
-    }, it.text), copyBtn({
+    }, it.text), /*#__PURE__*/React.createElement("span", {
+      className: "ev-acts"
+    }, copyBtn({
       timed: it
     }), /*#__PURE__*/React.createElement("button", {
       className: "mini edit",
@@ -6089,7 +6093,7 @@ function Editor({
     }, "編集"), /*#__PURE__*/React.createElement("button", {
       className: "mini",
       onClick: () => deleteTimed(member, dateStr, it.id)
-    }, "削除"))), entryEarly.map(renderEntryRow)), editing && /*#__PURE__*/React.createElement("div", {
+    }, "削除")))), entryEarly.map(renderEntryRow)), editing && /*#__PURE__*/React.createElement("div", {
       className: "edit-banner"
     }, /*#__PURE__*/React.createElement("span", null, "「", editing.text || CATEGORIES[editing.cat]?.label, "」を編集中 （メモ・区分を変更して確定）"), /*#__PURE__*/React.createElement("button", {
       className: "mini",
@@ -6192,7 +6196,9 @@ function Editor({
     }
   }), /*#__PURE__*/React.createElement("b", null, it.start, "–", it.end), /*#__PURE__*/React.createElement("span", {
     className: "ev-txt"
-  }, it.text || CATEGORIES[it.cat]?.label), copyBtn({
+  }, it.text || CATEGORIES[it.cat]?.label), /*#__PURE__*/React.createElement("span", {
+    className: "ev-acts"
+  }, copyBtn({
     timed: it
   }), /*#__PURE__*/React.createElement("button", {
     className: "mini edit",
@@ -6205,7 +6211,7 @@ function Editor({
   }, "編集"), /*#__PURE__*/React.createElement("button", {
     className: "mini",
     onClick: () => deleteTimed(member, dateStr, it.id)
-  }, "削除")))), /*#__PURE__*/React.createElement("p", {
+  }, "削除"))))), /*#__PURE__*/React.createElement("p", {
     className: "m-label"
   }, editing ? "予定を編集" : "新しい予定"), /*#__PURE__*/React.createElement("div", {
     className: "time-row"
@@ -8901,10 +8907,16 @@ const CSS = `
 .ev-row {
   display: flex; align-items: center; gap: 8px; font-size: 13px;
   background: #fff; border-radius: 7px; padding: 7px 9px;
+  /* 幅が足りないときはボタンの組を次の行へ回す（メモが1文字幅に潰れて縦書きにならないように） */
+  flex-wrap: wrap;
 }
+.ev-row > b, .ev-time, .ev-fd-badge { white-space: nowrap; flex-shrink: 0; }
+/* コピー・編集・削除はひとかたまりで右寄せ。折り返すときも3つ一緒に次の行へ */
+.ev-acts { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
+.ev-acts .mini { white-space: nowrap; }
 .ev-color { width: 12px; height: 12px; border-radius: 3px; }
 .ev-txt {
-  flex: 1; color: #5a5547;
+  flex: 1 1 8em; min-width: 8em; color: #5a5547;
   white-space: pre-wrap; word-break: break-word;
 }
 .ev-row .mini {

@@ -1493,6 +1493,7 @@ function mergeState(base, mine, theirs) {
   out.freeRequests = mergeKnown(b.freeRequests, m.freeRequests, t.freeRequests, mergeByIdMap);
   out.checklist = mergeKnown(b.checklist, m.checklist, t.checklist, mergeByIdList);
   out.checklistDone = mergeKnown(b.checklistDone, m.checklistDone, t.checklistDone, mergeDoneMap);
+  out.todoRules = mergeKnown(b.todoRules, m.todoRules, t.todoRules, mergeTodoRules);
   // 相手に無いキーは「相手が知らないだけ」なので自分の値を残す（設定系の取りこぼしも救う）
   for (const k of Object.keys(m)) {
     if (out[k] === undefined && m[k] !== undefined) out[k] = m[k];
@@ -1600,6 +1601,8 @@ function ScheduleApp() {
   const [checklist, setChecklist] = useState([]);
   // checklistDone: { [日付]: { [項目id]: true } } — その日のチェック（日付が変われば自動で未チェック）
   const [checklistDone, setChecklistDone] = useState({});
+  // todoRules: 定期TODO（毎週・毎月の決まった日に自動で入るTODO）のルール
+  const [todoRules, setTodoRules] = useState([]);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [anchor, setAnchor] = useState(() => startOfWeek(new Date()));
@@ -1649,6 +1652,8 @@ function ScheduleApp() {
   const [view, setView] = useState("schedule");
   // フリー希望：null=閉じる / 週キー=その週を表示
   const [freeWeek, setFreeWeek] = useState(null);
+  // 定期TODOの設定画面
+  const [showTodoRules, setShowTodoRules] = useState(false);
   // 共有（サーバー同期）
   const [showSyncConfig, setShowSyncConfig] = useState(false);
   const [syncOn, setSyncOn] = useState(() => isSyncOn());
@@ -1692,6 +1697,9 @@ function ScheduleApp() {
     }
     if (s.freeRequests && typeof s.freeRequests === "object") {
       setFreeRequests(s.freeRequests);
+    }
+    if (Array.isArray(s.todoRules)) {
+      setTodoRules(s.todoRules);
     }
     if (Array.isArray(s.checklist)) {
       setChecklist(s.checklist);
@@ -1781,7 +1789,8 @@ function ScheduleApp() {
         stock,
         freeRequests,
         checklist,
-        checklistDone
+        checklistDone,
+        todoRules
       });
       if (res && res.mode !== "local") {
         setSyncStatus(res.mode); // "synced" or "offline"
@@ -1796,7 +1805,7 @@ function ScheduleApp() {
       setSaving(false);
     }, 500);
     return () => clearTimeout(t);
-  }, [members, orderMembers, events, slotMode, todos, officeEvents, dismissedAlerts, alertsEnabled, partConfig, autoRules, pairsNG, pairsEnabled, handovers, stock, freeRequests, checklist, checklistDone, loaded, applyLoadedState]);
+  }, [members, orderMembers, events, slotMode, todos, officeEvents, dismissedAlerts, alertsEnabled, partConfig, autoRules, pairsNG, pairsEnabled, handovers, stock, freeRequests, checklist, checklistDone, todoRules, loaded, applyLoadedState]);
 
   /* 他の人の変更を定期的に取り込む（15秒ごと・自分に未保存の変更が無いときだけ） */
   useEffect(() => {
@@ -1924,6 +1933,44 @@ function ScheduleApp() {
       if (it) it.text = t;
       return next;
     });
+  }
+
+  /* ---------- 定期TODO（毎週・毎月） ---------- */
+  // 実体を「今日から TODO_RULE_AHEAD 日先」と「いま見ている週の終わり」の遠い方まで作っておく
+  const ruleUntil = useMemo(() => {
+    const cands = [ymd(addDays(new Date(), TODO_RULE_AHEAD))];
+    if (weekDays.length) cands.push(ymd(weekDays[weekDays.length - 1]));
+    if (timelineDays.length) cands.push(ymd(timelineDays[timelineDays.length - 1]));
+    return cands.sort().pop();
+  }, [weekDays, timelineDays]);
+  useEffect(() => {
+    if (!loaded || !todoRules.length) return;
+    const pending = todoRules.filter(r => !r.generatedUntil || r.generatedUntil < ruleUntil);
+    if (!pending.length) return;
+    setTodos(prev => materializeRuleTodos(prev, pending, ruleUntil));
+    setTodoRules(prev => prev.map(r => pending.some(p => p.id === r.id) && (!r.generatedUntil || r.generatedUntil < ruleUntil) ? {
+      ...r,
+      generatedUntil: ruleUntil
+    } : r));
+  }, [loaded, todoRules, ruleUntil]);
+  // 追加・書き直し。書き直したときは今日以降の未完了ぶんを作り直す（古い内容のまま残さない）
+  function saveTodoRule(rule) {
+    const today = ymd(new Date());
+    const exists = todoRules.some(r => r.id === rule.id);
+    const r2 = {
+      ...rule,
+      generatedUntil: ymd(addDays(new Date(), -1)),
+      // 今日の分から作る
+      editedAt: new Date().toISOString()
+    };
+    if (exists) setTodos(prev => dropFutureRuleTodos(prev, rule.id, today));
+    setTodoRules(prev => exists ? prev.map(r => r.id === rule.id ? r2 : r) : [...prev, r2]);
+  }
+  // 削除。今日以降の未完了ぶんも消す（済みにした分と過去の分は記録として残す）
+  function deleteTodoRule(id) {
+    const today = ymd(new Date());
+    setTodos(prev => dropFutureRuleTodos(prev, id, today));
+    setTodoRules(prev => prev.filter(r => r.id !== id));
   }
 
   /* ---------- 社内行事（日付ごと・チェックなし） ---------- */
@@ -2764,7 +2811,8 @@ function ScheduleApp() {
     stock,
     freeRequests,
     checklist,
-    checklistDone
+    checklistDone,
+    todoRules
   });
   function doBackup() {
     downloadBackup(currentSnapshot());
@@ -2942,13 +2990,21 @@ function ScheduleApp() {
     className: `menu-group ${menuGroup === "settings" ? "open" : ""}`,
     onClick: () => setMenuGroup(g => g === "settings" ? null : "settings"),
     "aria-expanded": menuGroup === "settings",
-    title: "パート・ペア・メンバーの設定"
+    title: "定期TODO・パート・ペア・メンバーの設定"
   }, /*#__PURE__*/React.createElement("span", null, "⚙ 設定"), /*#__PURE__*/React.createElement("span", {
     className: "menu-caret"
   }, menuGroup === "settings" ? "▾" : "▸")), menuGroup === "settings" && /*#__PURE__*/React.createElement("div", {
     className: "menu-sub",
     role: "group"
   }, /*#__PURE__*/React.createElement("button", {
+    className: "menu-item",
+    role: "menuitem",
+    onClick: () => {
+      setShowTodoRules(true);
+      closeMenu();
+    },
+    title: "毎週・毎月の決まった日に自動で入るTODOを設定します（例: 毎月9日 請求書の郵送）"
+  }, "🔁 定期TODO"), /*#__PURE__*/React.createElement("button", {
     className: "menu-item",
     role: "menuitem",
     onClick: () => {
@@ -3201,6 +3257,11 @@ function ScheduleApp() {
     autoRules: autoRules,
     onSave: setAutoRules,
     onClose: () => setShowAutoRule(false)
+  }), showTodoRules && /*#__PURE__*/React.createElement(TodoRuleModal, {
+    rules: todoRules,
+    onSave: saveTodoRule,
+    onDelete: deleteTodoRule,
+    onClose: () => setShowTodoRules(false)
   }), freeWeek && /*#__PURE__*/React.createElement(FreeRequestModal, {
     members: freeMembers,
     noOrderSet: !freeTargets.length,
@@ -5346,7 +5407,10 @@ function WeekTodoCell({
     className: `wtc-text ${onEdit ? "editable" : ""}`,
     title: onEdit ? "クリックで書き直す" : undefined,
     onClick: () => startEdit(it)
-  }, it.text), /*#__PURE__*/React.createElement("button", {
+  }, it.rule && /*#__PURE__*/React.createElement("span", {
+    className: "todo-rec",
+    title: "定期TODO（自動で入ります）"
+  }, "🔁"), it.text), /*#__PURE__*/React.createElement("button", {
     className: "wtc-del",
     title: "削除",
     onClick: () => onDelete(it.id)
@@ -6415,7 +6479,10 @@ function TodoPanel({
     onChange: () => onToggle(it.id)
   }), /*#__PURE__*/React.createElement("span", {
     className: "todo-text"
-  }, it.text)), onEdit && editId !== it.id && /*#__PURE__*/React.createElement("button", {
+  }, it.rule && /*#__PURE__*/React.createElement("span", {
+    className: "todo-rec",
+    title: "定期TODO（自動で入ります）"
+  }, "🔁"), it.text)), onEdit && editId !== it.id && /*#__PURE__*/React.createElement("button", {
     className: "todo-edit-btn",
     title: "書き直す",
     onClick: () => startEdit(it)
@@ -6634,6 +6701,316 @@ function getFreeDue(freeRequests, members, base) {
     missing,
     today: dow === FREE_DUE_DOW
   };
+}
+
+/* ---------- 定期TODO（毎週・毎月の決まった日に自動で入るTODO） ----------
+   ルール todoRules: [{ id, text, kind:"weekly"|"monthly",
+     dows:[1..6]（毎週）/ day: 1..31|"last", sunday:"prev"|"next"|"keep"（毎月）,
+     generatedUntil:"YYYY-MM-DD"（どこまで作ったか）, editedAt }]
+   実体は todos[日付] に { id:"rec_<ルールid>_<日付>", text, done, rule } として作る。
+   - id が日付から決まるので、2人の画面が同時に作っても同じ id になり、マージで1件にまとまる
+   - generatedUntil より先だけを作るので、消したTODOが勝手に復活しない
+     （そのためマージでは generatedUntil を大きい方に揃える = mergeTodoRules） */
+const TODO_RULE_AHEAD = 35; // 今日から何日先まで作っておくか（週表を先へ送ればその週の分まで作る）
+const RULE_SUNDAY_OPTS = [{
+  v: "prev",
+  label: "前の土曜に入れる"
+}, {
+  v: "next",
+  label: "翌日の月曜に入れる"
+}, {
+  v: "keep",
+  label: "日曜のまま入れる"
+}];
+
+// from〜to（両端を含む "YYYY-MM-DD"）のうち、ルールに当たる日付
+function ruleDatesBetween(rule, from, to) {
+  const out = [];
+  if (!rule || !from || !to || from > to) return out;
+  if (rule.kind === "weekly") {
+    const dows = rule.dows || [];
+    if (!dows.length) return out;
+    for (let d = parseYmd(from); ymd(d) <= to; d = addDays(d, 1)) {
+      if (dows.includes(d.getDay())) out.push(ymd(d));
+    }
+    return out;
+  }
+  // 毎月: 日曜のずらしで月をまたぐことがあるので、前後1か月ずつ広めに見る
+  const f = parseYmd(from),
+    t = parseYmd(to);
+  const first = f.getFullYear() * 12 + f.getMonth() - 1;
+  const last = t.getFullYear() * 12 + t.getMonth() + 1;
+  const seen = new Set();
+  for (let i = first; i <= last; i++) {
+    const y = Math.floor(i / 12),
+      mo = i % 12;
+    const lastDay = new Date(y, mo + 1, 0).getDate();
+    const dayN = rule.day === "last" ? lastDay : Math.min(Number(rule.day) || 1, lastDay);
+    let d = new Date(y, mo, dayN);
+    if (d.getDay() === 0) {
+      if (rule.sunday === "next") d = addDays(d, 1);else if (rule.sunday !== "keep") d = addDays(d, -1);
+    }
+    const ds = ymd(d);
+    if (ds >= from && ds <= to && !seen.has(ds)) {
+      seen.add(ds);
+      out.push(ds);
+    }
+  }
+  return out.sort();
+}
+
+// 「毎月9日（日曜なら前の土曜）」のような説明
+function describeRule(rule) {
+  if (rule.kind === "weekly") {
+    const names = CL_DAYS.filter(w => (rule.dows || []).includes(w.n)).map(w => w.label);
+    return `毎週 ${names.join("・")}`;
+  }
+  const base = rule.day === "last" ? "毎月 月末" : `毎月${rule.day}日`;
+  const sun = rule.sunday === "next" ? "（日曜なら翌月曜）" : rule.sunday === "keep" ? "" : "（日曜なら前の土曜）";
+  return base + sun;
+}
+
+// ルールのTODOを todos に作る（generatedUntil の翌日〜until）。同じ id があれば作らない
+function materializeRuleTodos(todos, rules, until) {
+  let next = null;
+  for (const r of rules) {
+    const from = r.generatedUntil ? ymd(addDays(parseYmd(r.generatedUntil), 1)) : ymd(new Date());
+    for (const ds of ruleDatesBetween(r, from, until)) {
+      const id = `rec_${r.id}_${ds}`;
+      const cur = (next || todos)[ds] || [];
+      if (cur.some(x => x.id === id)) continue;
+      if (!next) next = {
+        ...todos
+      };
+      next[ds] = [...cur, {
+        id,
+        text: r.text,
+        done: false,
+        rule: r.id
+      }];
+    }
+  }
+  return next || todos;
+}
+
+// 今日以降の、そのルールの未完了TODOを消す（ルールの書き直し・削除のとき）
+function dropFutureRuleTodos(todos, ruleId, today) {
+  let next = null;
+  for (const [ds, list] of Object.entries(todos || {})) {
+    if (ds < today || !Array.isArray(list)) continue;
+    const kept = list.filter(x => !(x && x.rule === ruleId && !x.done));
+    if (kept.length !== list.length) {
+      if (!next) next = {
+        ...todos
+      };
+      if (kept.length) next[ds] = kept;else delete next[ds];
+    }
+  }
+  return next || todos;
+}
+
+// ルールのマージ。追加・削除は id 単位。内容（generatedUntil 以外）は変えた側を採用し、
+// 同じ版どうし（editedAt が同じ）なら generatedUntil は大きい方に揃える
+// （小さい方に戻ると、その間で消したTODOが作り直されてしまうため）
+function mergeTodoRules(b, m, t) {
+  const B = new Map((b || []).map(x => [x.id, x]));
+  const M = new Map((m || []).map(x => [x.id, x]));
+  const T = new Map((t || []).map(x => [x.id, x]));
+  const body = x => x ? {
+    ...x,
+    generatedUntil: undefined
+  } : x;
+  return mergeByIdList(b, m, t).map(r => {
+    const mine = M.get(r.id),
+      theirs = T.get(r.id);
+    if (!mine || !theirs) return r;
+    const pick = !jsonEq(body(mine), body(B.get(r.id))) ? mine : theirs;
+    if ((mine.editedAt || "") !== (theirs.editedAt || "")) return pick;
+    const g = [mine.generatedUntil || "", theirs.generatedUntil || ""].sort().pop();
+    return g ? {
+      ...pick,
+      generatedUntil: g
+    } : pick;
+  });
+}
+function TodoRuleModal({
+  rules,
+  onSave,
+  onDelete,
+  onClose
+}) {
+  const blank = {
+    id: null,
+    text: "",
+    kind: "monthly",
+    dows: [1],
+    day: 1,
+    sunday: "prev"
+  };
+  const [form, setForm] = useState(blank);
+  const editing = !!form.id;
+  const set = patch => setForm(f => ({
+    ...f,
+    ...patch
+  }));
+  const valid = !!form.text.trim() && (form.kind === "monthly" || form.dows.length > 0);
+  const today = ymd(new Date());
+  const preview = valid ? ruleDatesBetween(form, today, ymd(addDays(new Date(), 400))).slice(0, 3) : [];
+  const fmt = ds => {
+    const d = parseYmd(ds);
+    return `${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS_JP[d.getDay()]}）`;
+  };
+  const toggleDow = n => set({
+    dows: form.dows.includes(n) ? form.dows.filter(x => x !== n) : [...form.dows, n]
+  });
+  const startEdit = r => setForm({
+    ...blank,
+    ...r,
+    dows: r.dows && r.dows.length ? r.dows : [1],
+    day: r.day || 1,
+    sunday: r.sunday || "prev"
+  });
+  const submit = () => {
+    if (!valid) return;
+    const rule = {
+      id: form.id || `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      text: form.text.trim(),
+      kind: form.kind,
+      ...(form.kind === "weekly" ? {
+        dows: [...form.dows].sort((a, b) => a - b)
+      } : {
+        day: form.day,
+        sunday: form.sunday
+      })
+    };
+    onSave(rule);
+    setForm(blank);
+  };
+  const remove = r => {
+    if (!confirm(`「${r.text}」（${describeRule(r)}）を削除しますか？\n今日以降の未完了の分もTODOから消えます。`)) return;
+    onDelete(r.id);
+    if (form.id === r.id) setForm(blank);
+  };
+  return /*#__PURE__*/React.createElement(Modal, {
+    wide: true,
+    onClose: onClose
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "modal-close",
+    onClick: onClose,
+    "aria-label": "閉じる",
+    title: "閉じる"
+  }, "×"), /*#__PURE__*/React.createElement("h3", null, "🔁 定期TODO"), /*#__PURE__*/React.createElement("p", {
+    className: "order-note"
+  }, "毎週・毎月の決まった日に、その日のTODOへ", /*#__PURE__*/React.createElement("b", null, "自動で入ります"), "（🔁 マーク付き）。 今日から約1か月先までの分が入っていて、日が進むと次の分が足されます。 入ったTODOは普通のTODOと同じようにチェック・書き直し・削除できます。", /*#__PURE__*/React.createElement("br", null), "日曜は休業日なので、毎月の日付が日曜に当たったときの入れ方を選べます（祝日はずらしません）。"), rules.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    className: "todo-empty"
+  }, "まだ定期TODOはありません") : /*#__PURE__*/React.createElement("ul", {
+    className: "tr-list"
+  }, rules.map(r => /*#__PURE__*/React.createElement("li", {
+    key: r.id,
+    className: form.id === r.id ? "editing" : ""
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-when"
+  }, describeRule(r)), /*#__PURE__*/React.createElement("span", {
+    className: "tr-text"
+  }, r.text), /*#__PURE__*/React.createElement("button", {
+    className: "tr-btn",
+    title: "書き直す",
+    onClick: () => startEdit(r)
+  }, "✎"), /*#__PURE__*/React.createElement("button", {
+    className: "tr-btn del",
+    title: "削除",
+    onClick: () => remove(r)
+  }, "×")))), /*#__PURE__*/React.createElement("div", {
+    className: "tr-form"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "tr-form-title"
+  }, editing ? "✎ 定期TODOを書き直す" : "＋ 定期TODOを追加"), /*#__PURE__*/React.createElement("label", {
+    className: "tr-row"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-lab"
+  }, "内容"), /*#__PURE__*/React.createElement("input", {
+    className: "tr-input",
+    value: form.text,
+    placeholder: "例: 請求書の郵送",
+    onChange: e => set({
+      text: e.target.value
+    }),
+    onKeyDown: e => {
+      if (e.key === "Enter") submit();
+    }
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "tr-row"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-lab"
+  }, "繰り返し"), /*#__PURE__*/React.createElement("div", {
+    className: "seg"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: form.kind === "monthly" ? "active" : "",
+    onClick: () => set({
+      kind: "monthly"
+    })
+  }, "毎月"), /*#__PURE__*/React.createElement("button", {
+    className: form.kind === "weekly" ? "active" : "",
+    onClick: () => set({
+      kind: "weekly"
+    })
+  }, "毎週"))), form.kind === "weekly" ? /*#__PURE__*/React.createElement("div", {
+    className: "tr-row"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-lab"
+  }, "曜日"), /*#__PURE__*/React.createElement("div", {
+    className: "cl-days tr-days"
+  }, CL_DAYS.map(w => /*#__PURE__*/React.createElement("button", {
+    key: w.n,
+    className: `cl-day ${form.dows.includes(w.n) ? "on" : ""}`,
+    onClick: () => toggleDow(w.n)
+  }, w.label)))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "tr-row"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-lab"
+  }, "日付"), /*#__PURE__*/React.createElement("select", {
+    value: String(form.day),
+    onChange: e => set({
+      day: e.target.value === "last" ? "last" : Number(e.target.value)
+    })
+  }, Array.from({
+    length: 31
+  }, (_, i) => i + 1).map(n => /*#__PURE__*/React.createElement("option", {
+    key: n,
+    value: n
+  }, n, "日")), /*#__PURE__*/React.createElement("option", {
+    value: "last"
+  }, "月末")), typeof form.day === "number" && form.day >= 29 && /*#__PURE__*/React.createElement("span", {
+    className: "tr-hint"
+  }, "その日が無い月は月末に入ります")), /*#__PURE__*/React.createElement("div", {
+    className: "tr-row"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "tr-lab"
+  }, "日曜のとき"), /*#__PURE__*/React.createElement("select", {
+    value: form.sunday,
+    onChange: e => set({
+      sunday: e.target.value
+    })
+  }, RULE_SUNDAY_OPTS.map(o => /*#__PURE__*/React.createElement("option", {
+    key: o.v,
+    value: o.v
+  }, o.label))))), /*#__PURE__*/React.createElement("div", {
+    className: `tr-preview ${preview.length ? "" : "empty"}`
+  }, preview.length ? `次に入る日: ${preview.map(fmt).join("、")} …` : "内容（と曜日）を入れると、次に入る日がここに出ます")), /*#__PURE__*/React.createElement("div", {
+    className: "m-actions"
+  }, editing && /*#__PURE__*/React.createElement("button", {
+    className: "ghost",
+    onClick: () => setForm(blank)
+  }, "書き直しをやめる"), /*#__PURE__*/React.createElement("div", {
+    className: "spacer"
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "primary",
+    disabled: !valid,
+    onClick: submit
+  }, editing ? "更新" : "追加"), /*#__PURE__*/React.createElement("button", {
+    className: "ghost",
+    onClick: onClose
+  }, "閉じる")));
 }
 function FreeRequestModal({
   members,
@@ -9616,6 +9993,53 @@ const CSS = `
 }
 .cl-day:hover { background: #f4f1ea; }
 .cl-day.on { background: #1f2a44; border-color: #1f2a44; color: #fff; }
+
+/* ---- 定期TODO ---- */
+.todo-rec { font-size: 10px; margin-right: 3px; }
+.tr-list {
+  list-style: none; margin: 4px 0 12px;
+  border: 1px solid #e8e3d6; border-radius: 10px; overflow: hidden;
+}
+.tr-list li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; border-top: 1px solid #f0ebdf; background: #fff;
+}
+.tr-list li:first-child { border-top: none; }
+.tr-list li.editing { background: #fff6da; }
+.tr-when {
+  flex: 0 0 auto; min-width: 170px; text-align: center;
+  font-size: 12px; font-weight: 700; color: #8a5a00;
+  background: #fff6da; border: 1px solid #f0d58a; border-radius: 999px; padding: 2px 10px;
+}
+.tr-text { flex: 1; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.tr-btn {
+  border: none; background: transparent; cursor: pointer;
+  font-size: 14px; color: #8a8472; padding: 2px 7px; border-radius: 6px;
+}
+.tr-btn:hover { background: #efece4; color: #1f2a44; }
+.tr-btn.del:hover { background: #fdecea; color: #d9534f; }
+.tr-form {
+  background: #f7f5ee; border: 1px solid #e8e3d6; border-radius: 10px;
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.tr-form-title { font-weight: 700; font-size: 13px; color: #1f2a44; }
+.tr-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tr-lab { width: 80px; font-size: 12px; font-weight: 700; color: #6b6657; }
+.tr-input {
+  flex: 1; min-width: 220px; padding: 8px 10px;
+  border: 1px solid #d8d2c4; border-radius: 8px; font: inherit; font-size: 14px;
+}
+.tr-form select {
+  padding: 6px 8px; border: 1px solid #d8d2c4; border-radius: 8px;
+  font: inherit; font-size: 13px; background: #fff;
+}
+.tr-days { margin: 0; }
+.tr-hint { font-size: 11.5px; color: #8a8472; }
+.tr-preview {
+  font-size: 12.5px; color: #14532d; background: #ecfdf3;
+  border: 1px solid #bbf7d0; border-radius: 8px; padding: 6px 10px;
+}
+.tr-preview.empty { color: #8a8472; background: #fff; border-color: #e8e3d6; }
 
 .cl-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .cl-bulk {

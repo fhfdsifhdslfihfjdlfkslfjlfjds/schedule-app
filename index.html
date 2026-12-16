@@ -4497,6 +4497,45 @@ function makeEntryOpener(onOpen, member, dateStr) {
 /* ============================================================
    週表示・時間軸モード（全メンバーの予定を 1 つの時間軸で混在表示）
    ============================================================ */
+/* 表の外枠を「画面の残りの高さ」に合わせる（Excel の「ウィンドウ枠の固定」と同じ見え方にする）。
+   外枠は横スクロール用の枠（overflow）なので、ページ全体をスクロールしても日付行の sticky は効かない。
+   そこで外枠の高さを画面に収め、表の中身を枠の中でスクロールさせる → 日付行は枠の上端に固定される。
+   - 上のお知らせバーの出し入れやヘッダーの折り返しで位置が変わるので、body の大きさを見張って測り直す
+   - 下にはフッター1行とページの余白だけ残す。画面が極端に低いときは FIT_MIN_H を下限にする
+   コールバック ref を返す（要素の付け外しに合わせて見張りを付け外しするため）。 */
+const FIT_MIN_H = 360;
+function useFitToViewport() {
+  const cleanupRef = React.useRef(null);
+  return React.useCallback(el => {
+    if (cleanupRef.current) {
+      cleanupRef.current();
+      cleanupRef.current = null;
+    }
+    if (!el) return;
+    let raf = 0;
+    const fit = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const top = el.getBoundingClientRect().top + window.scrollY;
+        const app = el.closest(".app");
+        const pad = app ? parseFloat(getComputedStyle(app).paddingBottom) || 0 : 0;
+        const foot = document.querySelector(".foot");
+        const footH = foot ? foot.offsetHeight + (parseFloat(getComputedStyle(foot).marginTop) || 0) : 0;
+        const h = Math.max(FIT_MIN_H, Math.floor(window.innerHeight - top - pad - footH));
+        if (el.style.maxHeight !== `${h}px`) el.style.maxHeight = `${h}px`;
+      });
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
+    if (ro) ro.observe(document.body);
+    cleanupRef.current = () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", fit);
+      if (ro) ro.disconnect();
+    };
+  }, []);
+}
 function WeekTimeCal({
   members,
   weekDays,
@@ -4523,6 +4562,12 @@ function WeekTimeCal({
   const todayStr = ymd(new Date());
   const scrollRef = React.useRef(null);
   const todayRef = React.useRef(null);
+  // 日付行を固定するため、外枠を画面の高さに合わせる（本日列への横スクロール用 ref と兼用）
+  const fitRef = useFitToViewport();
+  const setScrollEl = React.useCallback(el => {
+    scrollRef.current = el;
+    fitRef(el);
+  }, [fitRef]);
 
   // 初回表示時、本日列が見える位置へ自動スクロール
   React.useEffect(() => {
@@ -4560,7 +4605,7 @@ function WeekTimeCal({
   const gridCols = `52px ` + dayData.map(dc => `minmax(${Math.max(104, dc.lanes * LANE_W)}px, 1fr)`).join(" ");
   return /*#__PURE__*/React.createElement("div", {
     className: "wcal-scroll",
-    ref: scrollRef
+    ref: setScrollEl
   }, /*#__PURE__*/React.createElement("div", {
     className: "wcal",
     style: {
@@ -5018,6 +5063,8 @@ function WeekView({
   const [editName, setEditName] = useState("");
   const [dragIdx, setDragIdx] = useState(null);
   const [overIdx, setOverIdx] = useState(null);
+  // 日付行を固定するため、外枠を画面の高さに合わせる
+  const fitRef = useFitToViewport();
 
   // 時間軸モードは「全メンバー × 時間軸」のレイアウトに切り替え
   if (slotMode === "timed") {
@@ -5042,7 +5089,8 @@ function WeekView({
     return `${cd.getMonth() + 1}/${cd.getDate()}`;
   })() : "";
   return /*#__PURE__*/React.createElement("div", {
-    className: "grid-wrap"
+    className: "grid-wrap",
+    ref: fitRef
   }, dayClip && /*#__PURE__*/React.createElement("div", {
     className: "copy-bar"
   }, "「", dayClip.member, " ", clipMD, "」の予定をコピー中 → 貼り付け先のマスをクリック", /*#__PURE__*/React.createElement("button", {
@@ -8016,7 +8064,9 @@ const CSS = `
 /* ---- 週グリッド ---- */
 .grid-wrap {
   background: #fff; border-radius: 0 0 14px 14px;
-  overflow-x: auto; padding: 4px;
+  /* 高さは useFitToViewport が画面に合わせて決める。中身はこの枠の中で縦横にスクロール。
+     上の余白は padding だとスクロールした行が日付行の上に4pxだけ覗くので、border で取る */
+  overflow: auto; padding: 0 4px 4px; border-top: 4px solid #fff;
 }
 .grid { border-collapse: collapse; width: 100%; min-width: 820px; table-layout: fixed; }
 /* 罫線はニュートラルなグレー系（区分色「その他」等のタン系と被らないように） */
@@ -8046,6 +8096,9 @@ const CSS = `
 }
 .grid .dayhead.today { background: #fff6da; }
 .grid .dayhead.sat { background: #eef3fb; }
+/* 日付の行は枠の上端に固定（Excel の行固定）。背景は不透明なので下の行は透けない */
+.grid thead th { position: sticky; top: 0; z-index: 5; }
+.grid thead th.corner { z-index: 6; }
 .dh-date { font-weight: 700; font-size: 15px; }
 .dh-wd { font-size: 11px; color: #8a8472; }
 
@@ -8664,7 +8717,9 @@ const CSS = `
 
 /* ---- 週表示・時間軸モード（全メンバー混在） ---- */
 .wcal-scroll {
-  background: #fff; padding: 4px; overflow-x: auto;
+  /* 高さは useFitToViewport が画面に合わせて決める。日付行(.wcal-head)は枠の上端に固定。
+     上の余白は padding だとスクロールした中身が日付行の上に覗くので、border で取る */
+  background: #fff; padding: 0 4px 4px; border-top: 4px solid #fff; overflow: auto;
 }
 .wcal {
   display: grid; position: relative;

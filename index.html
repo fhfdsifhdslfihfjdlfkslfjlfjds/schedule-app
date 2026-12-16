@@ -2341,33 +2341,60 @@ function ScheduleApp() {
     return clipBySpecificity([...synth, ...real]);
   }, [events]);
 
-  // 1日分の予定をコピー＆貼り付け（日パネルで他メンバーへ複製）。dayClip=コピー元の1日データ。
-  const [dayClip, setDayClip] = useState(null); // { member, dateStr, data:{AM?,PM?,timed?} }
+  // 予定のコピー＆貼り付け。dayClip=コピー中の予定。
+  //   { member, dateStr, data:{AM?,PM?,timed?}, label, single? }
+  //   - 1日分（この日をコピー）… data にその日の予定を全部
+  //   - 予定1件（各予定の ⧉）… data にその1件だけ。single:true
+  // 貼り付けは**今ある予定を残して足す**（pasteClipInto）。同じ予定は二重に入れない。
+  const [dayClip, setDayClip] = useState(null);
   const copyDay = (member, dateStr) => {
     const raw = events?.[member]?.[dateStr];
     if (!raw) return;
     setDayClip({
       member,
       dateStr,
-      data: structuredClone(raw)
+      data: structuredClone(raw),
+      label: "1日分の予定"
     });
   };
-  const pasteDay = (member, dateStr) => {
-    if (!dayClip) return;
-    setEvents(prev => {
-      const next = structuredClone(prev);
-      const clone = structuredClone(dayClip.data);
-      if (Array.isArray(clone.timed)) {
-        clone.timed = clone.timed.map(t => ({
-          ...t,
-          id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-        }));
-      }
-      next[member] = next[member] || {};
-      next[member][dateStr] = clone; // 上書き
-      return next;
+  // part = { slot:"AM"|"PM", entry } または { timed }
+  const copyEntry = (member, dateStr, part) => {
+    if (!part) return;
+    const data = part.timed ? {
+      timed: [structuredClone(part.timed)]
+    } : {
+      [part.slot]: [structuredClone(part.entry)]
+    };
+    setDayClip({
+      member,
+      dateStr,
+      data,
+      single: true,
+      label: `「${clipEntryLabel(part)}」`
     });
-    clearDismissal(dateStr);
+  };
+  // half: 週表で押した側（"am" / "pm"）。予定1件のAM/PMは押した側に入れる
+  const pasteDay = (member, dateStr, half) => {
+    if (!dayClip) return;
+    const r = pasteClipInto(events?.[member]?.[dateStr], dayClip, half);
+    if (r.added) {
+      setEvents(prev => {
+        const next = structuredClone(prev);
+        next[member] = next[member] || {};
+        next[member][dateStr] = pasteClipInto(prev?.[member]?.[dateStr], dayClip, half).day;
+        return next;
+      });
+      clearDismissal(dateStr);
+    }
+    const msgs = [];
+    if (r.blockedByFullDay) {
+      msgs.push(`この日は「${r.blockedByFullDay}」（全日）なので、貼り付けませんでした。`);
+    }
+    if (r.skippedFull.length) {
+      msgs.push(`${r.skippedFull.map(x => `「${x}」`).join("・")}は全日の予定なので、` + `すでに予定がある日には貼り付けませんでした（今ある予定は上書きしません）。`);
+    }
+    if (!r.added && !msgs.length && r.dup) msgs.push("同じ予定がすでに入っているので、貼り付けませんでした。");
+    if (msgs.length) alert(msgs.join("\n"));
     setDayClip(null); // 1回貼り付けたらコピー状態を解除
   };
 
@@ -3175,6 +3202,7 @@ function ScheduleApp() {
     upsertTimed: upsertTimed,
     deleteTimed: deleteTimed,
     onCopyDay: copyDay,
+    onCopyEntry: copyEntry,
     getOfficeEvents: getOfficeEvents
   }), showShiftImport && /*#__PURE__*/React.createElement(ShiftImportModal, {
     onClose: () => setShowShiftImport(false),
@@ -3707,7 +3735,7 @@ function DayPanel({
     title: "閉じる"
   }, "×")), dayClip && /*#__PURE__*/React.createElement("div", {
     className: "copy-bar"
-  }, "「", dayClip.member, "」の予定をコピー中 → 貼り付け先の列で「貼付」", /*#__PURE__*/React.createElement("button", {
+  }, "「", dayClip.member, "」の", dayClip.label || "予定", "をコピー中 → 貼り付け先の列で「貼付」（今ある予定は残ります）", /*#__PURE__*/React.createElement("button", {
     className: "mini",
     onClick: onCancelCopy
   }, "キャンセル")), /*#__PURE__*/React.createElement("div", {
@@ -3733,7 +3761,7 @@ function DayPanel({
   }, "コピー中") : /*#__PURE__*/React.createElement("button", {
     className: "ch-paste",
     onClick: () => onPasteDay(m, dateStr),
-    title: `「${dayClip.member}」の予定をこの人に上書き貼り付け`
+    title: `「${dayClip.member}」の${dayClip.label || "予定"}をこの人に貼り付け（今ある予定は残します）`
   }, "貼付") : getTimed(m, dateStr).length > 0 && /*#__PURE__*/React.createElement("button", {
     className: "ch-copy",
     onClick: () => onCopyDay(m, dateStr),
@@ -5073,6 +5101,79 @@ function AmpmCell({
 /* コピー中にマスへ重ねる「貼付 / コピー中」の半透明オーバーレイ。
    予定の中身は隠さずそのまま見えるようにし、枠だけを上に重ねる。
    half: null=セル全体(全日マス) / "am"=上半分(ラベル付き) / "pm"=下半分(ラベル無し・AMと繋がって1枠に見える) */
+/* コピー中の予定の短い呼び名（コピー中の帯に出す） */
+function clipEntryLabel(part) {
+  const first = s => String(s || "").split(/\r?\n/)[0];
+  if (part.timed) {
+    const t = part.timed;
+    return `${t.start}–${t.end} ${first(t.text) || CATEGORIES[t.cat]?.label || ""}`.trim();
+  }
+  const e = part.entry || {};
+  const c = CATEGORIES[e.cat]?.label || "";
+  return e.text ? c && e.cat !== "other" ? `${c} ${first(e.text)}` : first(e.text) : c;
+}
+
+/* 貼り付け: 今ある予定は残して、コピーした予定を足す（上書きしない）。
+   - 同じ予定（区分・メモ・時刻が同じ）がすでにあれば足さない
+   - 全日の予定（有給/公休・全日フラグ）は、その日に AM/PM の予定が1件も無いときだけ入れる
+   - その日が全日の予定なら、何も足さない（休みの日に予定を混ぜない）
+   - 予定1件のコピーで half（週表で押した側）があれば、AM/PM はその側に入れる
+   戻り値: { day, added, dup, skippedFull:[呼び名], blockedByFullDay:呼び名|null } */
+function pasteClipInto(target, clip, half) {
+  const day = structuredClone(target || {});
+  const src = clip && clip.data || {};
+  const out = {
+    day,
+    added: 0,
+    dup: 0,
+    skippedFull: [],
+    blockedByFullDay: null
+  };
+  const ampm = () => [...(day.AM || []), ...(day.PM || [])];
+  const fullNow = ampm().find(isEntryFullDay);
+  const srcHas = ["AM", "PM"].some(s => (src[s] || []).length) || (src.timed || []).length;
+  if (fullNow && srcHas) {
+    out.blockedByFullDay = fullNow.text || CATEGORIES[fullNow.cat]?.label || "全日";
+    return out;
+  }
+  const sameEntry = (a, b) => a.cat === b.cat && (a.text || "") === (b.text || "") && !!a.allDay === !!b.allDay;
+  const toSlot = s => clip.single && half ? half === "pm" ? "PM" : "AM" : s;
+  for (const s of ["AM", "PM"]) {
+    for (const e of src[s] || []) {
+      const to = toSlot(s);
+      if (isEntryFullDay(e)) {
+        if (ampm().length) {
+          out.skippedFull.push(e.text || CATEGORIES[e.cat]?.label || "全日");
+          continue;
+        }
+        day[to] = [structuredClone(e)];
+        out.added++;
+        continue;
+      }
+      const list = day[to] || [];
+      if (list.some(x => sameEntry(x, e))) {
+        out.dup++;
+        continue;
+      }
+      day[to] = [...list, structuredClone(e)];
+      out.added++;
+    }
+  }
+  for (const t of src.timed || []) {
+    const list = day.timed || [];
+    const same = list.some(x => x.start === t.start && x.end === t.end && x.cat === t.cat && (x.text || "") === (t.text || ""));
+    if (same) {
+      out.dup++;
+      continue;
+    }
+    day.timed = [...list, {
+      ...structuredClone(t),
+      id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    }];
+    out.added++;
+  }
+  return out;
+}
 function renderClipOverlay(dayClip, member, ds, clipMD, onPasteDay, half) {
   if (!dayClip) return null;
   const halfCls = half ? ` cell-ov-${half}` : "";
@@ -5085,8 +5186,8 @@ function renderClipOverlay(dayClip, member, ds, clipMD, onPasteDay, half) {
   return /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: `cell-paste${halfCls}`,
-    onClick: () => onPasteDay(member, ds),
-    title: `「${dayClip.member} ${clipMD}」をここに上書き貼り付け`
+    onClick: () => onPasteDay(member, ds, half),
+    title: `「${dayClip.member} ${clipMD}」の${dayClip.label || "予定"}をここに貼り付け（今ある予定は残します）`
   }, half === "pm" ? "" : "貼付");
 }
 
@@ -5154,7 +5255,7 @@ function WeekView({
     ref: fitRef
   }, dayClip && /*#__PURE__*/React.createElement("div", {
     className: "copy-bar"
-  }, "「", dayClip.member, " ", clipMD, "」の予定をコピー中 → 貼り付け先のマスをクリック", /*#__PURE__*/React.createElement("button", {
+  }, "「", dayClip.member, " ", clipMD, "」の", dayClip.label || "予定", "をコピー中 → 貼り付け先のマスをクリック （今ある予定は残ります", dayClip.single && (dayClip.data.AM || dayClip.data.PM) ? "。午前/午後はクリックした側に入ります" : "", "）", /*#__PURE__*/React.createElement("button", {
     className: "mini",
     onClick: onCancelCopy
   }, "キャンセル")), /*#__PURE__*/React.createElement("table", {
@@ -5736,6 +5837,7 @@ function Editor({
   upsertTimed,
   deleteTimed,
   onCopyDay,
+  onCopyEntry,
   getOfficeEvents
 }) {
   const {
@@ -5744,6 +5846,17 @@ function Editor({
     dateStr,
     slot
   } = payload;
+  // 予定1件をコピーしてモーダルを閉じる（週表のマスをクリックして貼り付ける）
+  const copyOne = part => {
+    if (!onCopyEntry) return;
+    onCopyEntry(member, dateStr, part);
+    onClose();
+  };
+  const copyBtn = part => onCopyEntry && /*#__PURE__*/React.createElement("button", {
+    className: "mini copy",
+    title: "この予定だけコピー（週表で貼り付け先のマスをクリック。今ある予定は残ります）",
+    onClick: () => copyOne(part)
+  }, "⧉ コピー");
   // 勉強会の日に定時上がりを入れようとしたら確認する（例外もあるので禁止はしない）
   const okEarlyLeave = c => {
     if (c !== EARLY_LEAVE_CAT) return true;
@@ -5921,7 +6034,10 @@ function Editor({
       className: "ev-fd-badge"
     }, "全日"), /*#__PURE__*/React.createElement("span", {
       className: "ev-txt"
-    }, e.text), /*#__PURE__*/React.createElement("button", {
+    }, e.text), copyBtn({
+      slot,
+      entry: e
+    }), /*#__PURE__*/React.createElement("button", {
       className: "mini edit",
       onClick: () => startEdit(idx)
     }, "編集"), /*#__PURE__*/React.createElement("button", {
@@ -5937,7 +6053,7 @@ function Editor({
       title: "閉じる"
     }, "×"), /*#__PURE__*/React.createElement("h3", null, member, "・", dateLabel, "・", dayIsFull ? "AM/PM" : slot), onCopyDay && (getCell(member, dateStr, "AM").length > 0 || getCell(member, dateStr, "PM").length > 0 || getTimed(member, dateStr).some(it => !it.part)) && /*#__PURE__*/React.createElement("button", {
       className: "ev-copy-day",
-      title: "この日の予定をコピー（週表で他の日付マスに貼り付け）",
+      title: "この日の予定をまとめてコピー（週表で貼り付け先のマスをクリック。今ある予定は残ります）",
       onClick: () => {
         onCopyDay(member, dateStr);
         onClose();
@@ -5960,7 +6076,9 @@ function Editor({
       }
     }, CATEGORIES[it.cat]?.label), /*#__PURE__*/React.createElement("span", {
       className: "ev-txt"
-    }, it.text), /*#__PURE__*/React.createElement("button", {
+    }, it.text), copyBtn({
+      timed: it
+    }), /*#__PURE__*/React.createElement("button", {
       className: "mini edit",
       onClick: () => onReopen({
         mode: "timed",
@@ -6074,7 +6192,9 @@ function Editor({
     }
   }), /*#__PURE__*/React.createElement("b", null, it.start, "–", it.end), /*#__PURE__*/React.createElement("span", {
     className: "ev-txt"
-  }, it.text || CATEGORIES[it.cat]?.label), /*#__PURE__*/React.createElement("button", {
+  }, it.text || CATEGORIES[it.cat]?.label), copyBtn({
+    timed: it
+  }), /*#__PURE__*/React.createElement("button", {
     className: "mini edit",
     onClick: () => onReopen({
       mode: "timed",
@@ -8793,6 +8913,8 @@ const CSS = `
   font-family: inherit;
 }
 .ev-row .mini.edit { background: #e6effb; color: #2563eb; }
+.ev-row .mini.copy { background: #eef6ff; color: #1e3a5f; white-space: nowrap; }
+.ev-row .mini.copy:hover { background: #dcebfd; }
 .ev-row.ev-row-editing {
   outline: 2px solid #2563eb; outline-offset: -1px;
 }
